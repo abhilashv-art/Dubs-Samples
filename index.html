@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dubbing Demo — Original vs Dubbed</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial;}
+    body{margin:0;background:#0f1720;color:#e6eef8;display:flex;flex-direction:column;gap:18px;padding:18px}
+    header{display:flex;align-items:center;justify-content:space-between;gap:16px}
+    h1{font-size:18px;margin:0}
+    .uploader{display:flex;gap:12px;flex-wrap:wrap}
+
+    .players{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+    .card{background:#111827;border-radius:10px;padding:12px;box-shadow:0 6px 18px rgba(2,6,23,0.6)}
+    .label{font-size:12px;color:#9aa7bf;margin-bottom:8px}
+    video{width:100%;height:360px;background:#000;border-radius:6px}
+
+    .controls{display:flex;gap:8px;align-items:center;margin-top:10px}
+    button, select{background:#0b1220;border:1px solid #1f2937;color:#e6eef8;padding:8px 10px;border-radius:8px;cursor:pointer}
+    input[type=file]{display:none}
+    .btn-file{display:inline-block}
+
+    .sync-row{display:flex;gap:10px;align-items:center}
+    .footer{font-size:13px;color:#9aa7bf}
+    .seek{flex:1}
+    .time{font-size:12px;color:#9aa7bf;width:90px;text-align:right}
+
+    .options{display:flex;gap:8px;align-items:center}
+
+    @media (max-width:900px){
+      .players{grid-template-columns:1fr}
+      video{height:220px}
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Dubbing demo — Original (Left) vs Dubbed (Right)</h1>
+    <div class="uploader">
+      <label class="btn-file" title="Upload original video">
+        <button id="btnOrigUpload">Upload Original</button>
+        <input id="origFile" type="file" accept="video/*" />
+      </label>
+      <label class="btn-file" title="Upload dubbed video">
+        <button id="btnDubUpload">Upload Dubbed</button>
+        <input id="dubFile" type="file" accept="video/*" />
+      </label>
+      <button id="loadFromUrlBtn">Load from URL</button>
+    </div>
+  </header>
+
+  <main class="players">
+    <section class="card">
+      <div class="label">Original</div>
+      <video id="origVideo" controls crossorigin="anonymous"></video>
+      <div class="controls">
+        <button id="origPlay">Play</button>
+        <button id="origPause">Pause</button>
+        <input id="origSeek" class="seek" type="range" min="0" max="100" value="0" step="0.01">
+        <div id="origTime" class="time">00:00 / 00:00</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="label">Dubbed</div>
+      <video id="dubVideo" controls crossorigin="anonymous"></video>
+      <div class="controls">
+        <button id="dubPlay">Play</button>
+        <button id="dubPause">Pause</button>
+        <input id="dubSeek" class="seek" type="range" min="0" max="100" value="0" step="0.01">
+        <div id="dubTime" class="time">00:00 / 00:00</div>
+      </div>
+    </section>
+  </main>
+
+  <section class="card sync-row">
+    <div class="options">
+      <label><input id="syncToggle" type="checkbox" checked> Sync playback & seek</label>
+      <label><input id="lockOffset" type="checkbox"> Lock small time offset (ms)</label>
+      <input id="offsetMs" type="number" style="width:90px;padding:6px;border-radius:6px;border:1px solid #1f2937;background:#071224;color:#e6eef8" value="0">ms
+    </div>
+    <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+      <button id="swapBtn">Swap Sides</button>
+      <button id="downloadBoth">Download Videos</button>
+    </div>
+  </section>
+
+  <div class="card footer">
+    Instructions: Upload or paste video URLs (both should be same length for best comparison). Use the "Sync playback & seek" option to keep players in step. You can also present this page to clients on any static host (Netlify / S3 / GitHub Pages). If you want captions, waveform, or a comparison slider I can add them.
+  </div>
+
+  <script>
+    // Elements
+    const origVideo = document.getElementById('origVideo');
+    const dubVideo = document.getElementById('dubVideo');
+    const origFile = document.getElementById('origFile');
+    const dubFile = document.getElementById('dubFile');
+
+    const origPlay = document.getElementById('origPlay');
+    const origPause = document.getElementById('origPause');
+    const dubPlay = document.getElementById('dubPlay');
+    const dubPause = document.getElementById('dubPause');
+
+    const origSeek = document.getElementById('origSeek');
+    const dubSeek = document.getElementById('dubSeek');
+    const origTime = document.getElementById('origTime');
+    const dubTime = document.getElementById('dubTime');
+
+    const syncToggle = document.getElementById('syncToggle');
+    const lockOffset = document.getElementById('lockOffset');
+    const offsetMs = document.getElementById('offsetMs');
+
+    const swapBtn = document.getElementById('swapBtn');
+    const downloadBoth = document.getElementById('downloadBoth');
+    const loadFromUrlBtn = document.getElementById('loadFromUrlBtn');
+
+    // Utility
+    function formatTime(s){
+      if (isNaN(s)) return '00:00';
+      const m = Math.floor(s/60).toString().padStart(2,'0');
+      const sec = Math.floor(s%60).toString().padStart(2,'0');
+      return `${m}:${sec}`;
+    }
+
+    function updateTimeDisplays(video, timeEl, seekEl){
+      const dur = video.duration || 0;
+      timeEl.textContent = `${formatTime(video.currentTime)} / ${formatTime(dur)}`;
+      if (!isNaN(dur) && dur>0){
+        seekEl.max = dur;
+        seekEl.value = video.currentTime;
+      }
+    }
+
+    // Sync logic
+    let isSyncing = false; // to prevent feedback loops
+
+    function syncPlay(e){
+      if (!syncToggle.checked) return;
+      if (isSyncing) return;
+      isSyncing = true;
+      const master = e.target;
+      const slave = master===origVideo? dubVideo : origVideo;
+      const offsetSeconds = Number(offsetMs.value||0)/1000 * (master===origVideo? 1 : -1);
+      try{
+        slave.currentTime = Math.max(0, master.currentTime + offsetSeconds);
+      }catch(err){ /* some browsers restrict seeking until metadata is loaded */ }
+      if (!slave.paused) { /* already playing */ }
+      else{
+        slave.play().catch(()=>{});
+      }
+      isSyncing=false;
+    }
+
+    function syncPause(e){
+      if (!syncToggle.checked) return;
+      if (isSyncing) return;
+      isSyncing = true;
+      const master = e.target;
+      const slave = master===origVideo? dubVideo : origVideo;
+      slave.pause();
+      isSyncing=false;
+    }
+
+    function syncSeek(e){
+      if (!syncToggle.checked) return;
+      if (isSyncing) return;
+      isSyncing = true;
+      const master = e.target;
+      const slave = master===origVideo? dubVideo : origVideo;
+      const offsetSeconds = Number(offsetMs.value||0)/1000 * (master===origVideo? 1 : -1);
+      try{
+        slave.currentTime = Math.max(0, master.currentTime + offsetSeconds);
+      }catch(err){}
+      isSyncing = false;
+    }
+
+    // Wire native events
+    origVideo.addEventListener('play', syncPlay);
+    dubVideo.addEventListener('play', syncPlay);
+    origVideo.addEventListener('pause', syncPause);
+    dubVideo.addEventListener('pause', syncPause);
+
+    // Keep UI sliders in sync with videos
+    origVideo.addEventListener('timeupdate', ()=>{
+      updateTimeDisplays(origVideo, origTime, origSeek);
+      if (!isSyncing && syncToggle.checked){
+        isSyncing = true;
+        try{ dubVideo.currentTime = origVideo.currentTime + Number(offsetMs.value||0)/1000; }catch(e){}
+        isSyncing = false;
+      }
+    });
+
+    dubVideo.addEventListener('timeupdate', ()=>{
+      updateTimeDisplays(dubVideo, dubTime, dubSeek);
+      if (!isSyncing && syncToggle.checked){
+        isSyncing = true;
+        try{ origVideo.currentTime = dubVideo.currentTime - Number(offsetMs.value||0)/1000; }catch(e){}
+        isSyncing = false;
+      }
+    });
+
+    // Controls
+    origPlay.addEventListener('click', ()=>origVideo.play());
+    origPause.addEventListener('click', ()=>origVideo.pause());
+    dubPlay.addEventListener('click', ()=>dubVideo.play());
+    dubPause.addEventListener('click', ()=>dubVideo.pause());
+
+    origSeek.addEventListener('input', (e)=>{
+      origVideo.currentTime = Number(e.target.value);
+    });
+    dubSeek.addEventListener('input', (e)=>{
+      dubVideo.currentTime = Number(e.target.value);
+    });
+
+    // File upload handling
+    function loadFileToVideo(fileInput, videoEl){
+      const file = fileInput.files[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      videoEl.src = url;
+      videoEl.load();
+    }
+    origFile.addEventListener('change', ()=> loadFileToVideo(origFile, origVideo));
+    dubFile.addEventListener('change', ()=> loadFileToVideo(dubFile, dubVideo));
+
+    // Load from URL quick prompt (useful when hosting videos)
+    loadFromUrlBtn.addEventListener('click', ()=>{
+      const origUrl = prompt('Paste ORIGINAL video URL (or cancel):');
+      if (origUrl) {
+        origVideo.src = origUrl;
+        origVideo.crossOrigin = 'anonymous';
+        origVideo.load();
+      }
+      const dubUrl = prompt('Paste DUBBED video URL (or cancel):');
+      if (dubUrl) {
+        dubVideo.src = dubUrl;
+        dubVideo.crossOrigin = 'anonymous';
+        dubVideo.load();
+      }
+    });
+
+    // Swap sides
+    swapBtn.addEventListener('click', ()=>{
+      const leftLabel = document.querySelectorAll('.label')[0];
+      const rightLabel = document.querySelectorAll('.label')[1];
+      // swap srcs
+      const tmpSrc = origVideo.src;
+      const tmpBlob = origVideo.getAttribute('data-blob');
+      origVideo.src = dubVideo.src;
+      dubVideo.src = tmpSrc;
+      origVideo.setAttribute('data-blob', dubVideo.getAttribute('data-blob'));
+      dubVideo.setAttribute('data-blob', tmpBlob);
+      // swap labels text
+      const t = leftLabel.textContent; leftLabel.textContent = rightLabel.textContent; rightLabel.textContent = t;
+      origVideo.load(); dubVideo.load();
+    });
+
+    // Download both (if object URLs exist)
+    downloadBoth.addEventListener('click', ()=>{
+      function dl(video, name){
+        if (!video.src) return;
+        const a = document.createElement('a');
+        a.href = video.src;
+        a.download = name||'video.mp4';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      dl(origVideo, 'original.mp4');
+      dl(dubVideo, 'dubbed.mp4');
+    });
+
+    // Initialize placeholder sample (optional) - comment out if undesired
+    // origVideo.src = '';
+    // dubVideo.src = '';
+
+    // Safety: clear object URLs when page unloads
+    window.addEventListener('beforeunload', ()=>{
+      try{ URL.revokeObjectURL(origVideo.src); URL.revokeObjectURL(dubVideo.src); }catch(e){}
+    });
+
+  </script>
+</body>
+</html>
